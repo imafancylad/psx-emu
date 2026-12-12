@@ -134,6 +134,27 @@ typedef struct {
     uint32_t timer_cycles[3];   /* ciclos acumulados desde ultimo tick */
 
     uint32_t gp0_command;
+
+    uint16_t vram[1024 * 512];        /* VRAM 1024x512 @ RGB555 */
+
+    uint32_t gp0_expected;            /* words que faltan para el comando actual */
+    uint32_t gp0_buf[64];             /* buffer de words del comando GP0 */
+    uint32_t gp0_buf_len;
+
+    uint32_t gp0_cpu2vram_x, gp0_cpu2vram_y;
+    uint32_t gp0_cpu2vram_w, gp0_cpu2vram_h;
+    uint32_t gp0_cpu2vram_words_left;
+    uint32_t gp0_cpu2vram_pixel_idx;
+
+    uint32_t draw_area_x1, draw_area_y1;
+    uint32_t draw_area_x2, draw_area_y2;
+    uint32_t draw_offset_x, draw_offset_y;
+
+    uint32_t display_x, display_y;
+    uint32_t display_h_start, display_h_end;
+    uint32_t display_v_start, display_v_end;
+    uint32_t display_enabled;
+
     uint32_t gp1_command;
     uint32_t gpu_read;
     uint32_t gpu_stat;

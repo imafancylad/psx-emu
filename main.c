@@ -1,13 +1,15 @@
 #include <stdio.h>
+#include <SDL2/SDL.h>
 
 #include "cpu.h"
 #include "memory.h"
 
-#define MAX_STEPS 50000000
+#define MAX_STEPS 150000000
 #define TRACE_COUNT 32
 
 static void update_timers(Memory *memory, uint32_t cycles)
 {
+    (void)cycles;
     for (int t = 0; t < 3; t++)
     {
         uint16_t mode = memory->timer_mode[t];
@@ -30,8 +32,8 @@ static void update_timers(Memory *memory, uint32_t cycles)
 
 int main(int argc, char *argv[])
 {
-    CPU cpu;
-    Memory memory;
+    static CPU cpu;
+    static Memory memory;
     memory_init(&memory);
     cpu_init(&cpu);
 
@@ -115,6 +117,21 @@ int main(int argc, char *argv[])
         static uint32_t vblank_clear_pending = 0;
         static uint32_t vblank_hle_count = 0;
 
+        bool quit_requested = false;
+
+        SDL_Init(SDL_INIT_VIDEO);
+        SDL_Window *window = SDL_CreateWindow("PSX Emulator", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 960, 720, SDL_WINDOW_SHOWN);
+        SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB1555, SDL_TEXTUREACCESS_STREAMING, 320, 240);
+
+    /*  for (int yy = 0; yy < 512; yy++)
+        {
+            for (int xx = 0; xx < 1024; xx++)
+            {
+                uint16_t color = (uint16_t)((xx & 0x1F) | ((yy & 0x1F) << 5) | (0x1F << 10));
+                memory.vram[yy * 1024 + xx] = color;
+            }
+        } */
 
         while (steps < MAX_STEPS)
         {
@@ -156,8 +173,121 @@ int main(int argc, char *argv[])
 
                 break;
             }
-            
+
             steps++;
+
+            uint32_t b0_val = 0;
+            memory_read32(&memory, 0xB0, &b0_val);
+            
+            if (b0_val == 0)
+            {
+                memory_write32(&memory, 0xA0, 0x3C080000);
+                memory_write32(&memory, 0xA4, 0x250805C4);
+                memory_write32(&memory, 0xA8, 0x01000008);
+                memory_write32(&memory, 0xAC, 0x00000000);
+
+                memory_write32(&memory, 0xB0, 0x3C080000);
+                memory_write32(&memory, 0xB4, 0x250805E0);
+                memory_write32(&memory, 0xB8, 0x01000008);
+                memory_write32(&memory, 0xBC, 0x00000000);
+
+                memory_write32(&memory, 0xC0, 0x3C080000);
+                memory_write32(&memory, 0xC4, 0x25080600);
+                memory_write32(&memory, 0xC8, 0x01000008);
+                memory_write32(&memory, 0xCC, 0x00000000);
+            }
+
+            uint32_t dc8_val = 0;
+            memory_read32(&memory, 0xDC8, &dc8_val);
+                
+            if (dc8_val == 0)
+            {
+                    /* v0 = 1; JR ra; NOP */
+                    memory_write32(&memory, 0xDC8, 0x24020000);   /* ADDIU v0, 0, 0 */
+                    memory_write32(&memory, 0xDCC, 0x03E00008);   /* JR ra */
+                    memory_write32(&memory, 0xDD0, 0x00000000);   /* NOP */
+            }
+
+            uint32_t c8_val = 0;
+            memory_read32(&memory, 0x8C8, &c8_val);
+                
+            if (c8_val == 0)
+            {
+                    memory_write32(&memory, 0x8C8, 0x03E00008);   /* JR ra */
+                    memory_write32(&memory, 0x8CC, 0x00000000);   /* NOP */
+                }
+
+            if (steps > 10000000)
+            {
+                cpu.cp0[12] |= 0x1 | 0x400;   /* IEc=1, IM=1 */
+            }
+
+            if (steps % 1000 == 0)
+            {
+                SDL_Event ev;
+
+                while (SDL_PollEvent(&ev))
+                {
+                    if (ev.type == SDL_QUIT)            /* quit_request = true; */
+                    {
+                        quit_requested = true;
+                        break;
+                    }
+                }
+
+                if (quit_requested) break;
+
+                static int display_dbg = 0;
+                
+                if (display_dbg < 10)
+                {
+                    fprintf(stderr, "DISPLAY: x=%u y=%u hstart=%u hend=%u vstart=%u vend=%u en=%u\n",
+                        memory.display_x, memory.display_y,
+                        memory.display_h_start, memory.display_h_end,
+                        memory.display_v_start, memory.display_v_end,
+                        memory.display_enabled);
+                    display_dbg++;
+                }
+
+                /* Forzar display encendido si el BIOS no lo activó */
+                memory.display_enabled = 1;
+
+                static uint16_t visible[320 * 240];
+                uint32_t dx = memory.display_x;
+                uint32_t dy = memory.display_y;
+
+                uint32_t w = (memory.display_h_end - memory.display_h_start) / 8;
+                uint32_t h = memory.display_v_end - memory.display_v_start;
+
+                if (w == 0 || w > 640) w = 320;
+                if (h == 0 || h > 480) h = 240;
+                if (w > 320) w = 320;
+                if (h > 240) h = 240;
+
+                for (uint32_t yy = 0; yy < h; yy++)
+                {
+                    for (uint32_t xx = 0; xx < w; xx++)
+                    {
+                        uint32_t sx = (dx + xx) & 0x3FF;
+                        uint32_t sy = (dy + yy) & 0x1FF;
+                        visible[yy * 320 + xx] = memory.vram[sy * 1024 + sx];
+                    }
+                }
+
+                /* rellenar el resto con negro */
+                for (uint32_t yy = h; yy < 240; yy++)
+                {
+                    for (uint32_t xx = 0; xx < 320; xx++)
+                    {
+                        visible[yy * 320 + xx] = 0;
+                    }
+                }
+
+                SDL_UpdateTexture(texture, NULL, visible, 320 * 2);
+                SDL_RenderClear(renderer);
+                SDL_RenderCopy(renderer, texture, NULL, NULL);
+                SDL_RenderPresent(renderer);
+            }
 
             if (cpu.pc >= 0x80059DC8 && cpu.pc <= 0x80059E10)
             {
@@ -189,11 +319,11 @@ int main(int argc, char *argv[])
             update_timers(&memory, 1);
 
             /* VBlank -> poner bit 0 y limpiarlo X pasos despues */
-            if (++vblank_counter >= 73500)
+            if (++vblank_counter >= 10000)
             {
                 vblank_counter = 0;
                 memory.i_stat |= 0x1;               /* VBlank ON */
-                vblank_clear_pending = 20000;
+                vblank_clear_pending = 5000;
 
                 /* HLE: incrementar el contador de VBlanks que el BIOS espera */
                 vblank_hle_count++;
@@ -246,6 +376,11 @@ int main(int argc, char *argv[])
 
         printf("DMA0 MADR: 0x%08X\n", (unsigned int)memory.dma0_madr);
         printf("DMA DPCR: 0x%08X\n", (unsigned int)memory.dma_dpcr);
+
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
 
         return 0;
 

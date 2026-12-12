@@ -40,6 +40,8 @@
 #define FUNCT_SRAV 0x07
 #define FUNCT_JR   0x08
 #define FUNCT_JALR 0x09
+#define FUNCT_MOVZ 0x0A
+#define FUNCT_MOVN 0x0B
 #define FUNCT_SYSCALL 0x0C
 #define FUNCT_BREAK 0x0D
 #define FUNCT_MFHI 0x10
@@ -74,97 +76,8 @@ void cpu_init(CPU *cpu)
     cpu->branch_target = 0;
 }
 
-static void hle_a0(CPU *cpu, Memory *memory, uint32_t syscall_num)
-{
-    (void)memory;
-    fprintf(stderr, "A0 syscall 0x%02X  ra=0x%08X  a0=0x%08X a1=0x%08X a2=0x%08X\n", syscall_num, cpu->r[31], cpu->r[4], cpu->r[5], cpu->r[6]);
-
-    switch (syscall_num)
-    {
-        case 0x44: /* el bug actual */
-            cpu->r[2] = 0;
-            break;
-
-        case 0x3F: /* flushcache --> no-op: no tenemos cache */
-            cpu->r[2] = 0;
-            break;
-
-        case 0x18: /* malloc --> gestion de memoria */
-            cpu->r[2] = 0;
-            break;
-
-        case 0x49:  /* cdinit */
-            cpu->r[2] = 1;   /* :D salio guay */
-            break;
-
-        case 0x28:  /* cdsync */
-            cpu->r[2] = 0;   /* no hay CD */
-            break;
-        
-        case 0x39:  /* devolver puntero de inicio */
-            cpu->r[2] = cpu->r[4];
-            break;
-        
-        case 0x72:  /* ? */
-        case 0x1B:  /* ? */
-        case 0x2A:  /* ? */
-        
-        case 0x13:  /* ? */
-            cpu->r[2] = 0;
-            break;
-
-        default:
-            fprintf(stderr, "  -> unhandled, returning 0\n");
-            cpu->r[2] = 0;
-            break;
-    }
-}
-
-static void hle_b0(CPU *cpu, Memory *memory, uint32_t syscall_num)
-{
-    (void)memory;
-    fprintf(stderr, "B0 syscall 0x%02X  ra=0x%08X\n", syscall_num, cpu->r[31]);
-    
-    switch (syscall_num)
-    {
-        case 0x3D:
-            cpu->r[2] = 1;
-            break;
-
-        case 0x0C:
-            cpu->r[2] = 1;
-            break;
-
-        case 0x08:
-            cpu->r[2] = 0;
-            break;
-
-        case 0x00:
-            cpu->r[2] = 0;
-            break;
-
-        default:
-            cpu->r[2] = 0;
-            break;
-    }
-    
-}
-
-static void hle_c0(CPU *cpu, Memory *memory, uint32_t syscall_num)
-{
-    (void)memory;
-    fprintf(stderr, "C0 syscall 0x%02X  ra=0x%08X\n", syscall_num, cpu->r[31]);
-    cpu->r[2] = 0;
-}
-
 bool cpu_step(CPU *cpu, Memory *memory)
 {
-    static uint32_t rb_pc[256];
-    static uint32_t rb_instr[256];
-    static uint32_t rb_ra[256];
-    static uint32_t rb_sp[256];
-    static int rb_idx = 0;
-    static int dead_zone_dumped = 0;
     static int dumped_eb0 = 0;
     static int dumped_f04 = 0;
     static int dumped_6a70 = 0;
@@ -175,10 +88,95 @@ bool cpu_step(CPU *cpu, Memory *memory)
     static int dumped_59dc8 = 0;
     static int dumped_509ac = 0;
     static int dumped_59e0c = 0;
+    static int dumped_handler_syscall = 0;
+    cpu->pc &= ~3u;
+
+    if (cpu->pc != 0x0 && cpu->r[31] == 0x0 && cpu->pc > 0x80000000)
+    {
+        static int ra_corrupt_count = 0;
+
+        if (ra_corrupt_count < 20)
+        {
+            fprintf(stderr, "RA CORRUPTO: PC=0x%08X ra=0x00000000\n", (unsigned)cpu->pc);
+            ra_corrupt_count++;
+        }
+    }
+
+        /* Interceptar PC 0x0 (ra corrupto): volver a un sitio seguro */
+    if (cpu->pc == 0x00000000)
+    {
+        /* Si el BIOS salta a 0x0, es que ra se corrompió.
+           Volver al bucle de VBlank (donde el BIOS espera). */
+        cpu->pc = 0x80059DC8;
+        return true;
+    }
+
+    /* === INTERCEPT 1: stubs de syscall (A0/B0/C0) === */
+    if (cpu->pc == 0x000000A0 || cpu->pc == 0x800000A0 ||
+        cpu->pc == 0x000000B0 || cpu->pc == 0x800000B0 ||
+        cpu->pc == 0x000000C0 || cpu->pc == 0x800000C0)
+    {
+        uint32_t syscall_num = cpu->r[9];   /* t1 = número de syscall */
+
+        /* B0 0x0B = TestEvent/WaitEvent: devolver 1 (evento ocurrido) */
+        if ((cpu->pc == 0xB0 || cpu->pc == 0x800000B0) && syscall_num == 0x0B) {
+            cpu->r[2] = 1;
+        } else {
+            cpu->r[2] = 0;
+        }
+
+        cpu->pc = cpu->r[31];   /* volver a ra */
+        return true;
+    }
+
+    /* === INTERCEPT 2: zona de datos del BIOS (0x80079D20-0x80079DA0) === */
+    if (cpu->pc >= 0x80079D20 && cpu->pc <= 0x80079DA0) {
+        cpu->pc = cpu->r[31];
+        return true;
+    }
+
+    /* === INTERCEPT 3: vector de excepción === */
+    if (cpu->pc == 0x80000080 || cpu->pc == 0x80000000 ||
+        cpu->pc == 0x00000080 || cpu->pc == 0x00000000)
+    {
+        uint32_t cause = cpu->cp0[13];
+        uint32_t exc_code = (cause >> 2) & 0x1F;
+        uint32_t epc = cpu->cp0[14];
+
+        if (epc < 0x100) {
+            /* Excepción dentro de un stub de syscall:
+               simular que el syscall terminó. */
+            cpu->r[2] = (cpu->r[9] == 0x0B) ? 1 : 0;
+            cpu->pc = cpu->r[31];
+        } else if (exc_code == 0x08) {
+            cpu->r[2] = 0;
+            cpu->pc = epc + 4;
+        } else if (exc_code == 0x00) {
+            memory->i_stat &= ~0x1;
+            cpu->pc = epc;
+        } else {
+            cpu->pc = epc + 4;
+        }
+        cpu->cp0[12] &= ~0x2;
+        return true;
+    }
+
+    /* === INTERCEPT 4: si el PC cae en 0x100-0x400 sin ser stub === */
+    if (cpu->pc > 0x100 && cpu->pc < 0x400) {
+        cpu->pc = cpu->r[31];
+        return true;
+    }
+
+    /* Debug del ring buffer (el que ya tenías) */
+    static uint32_t rb_pc[1024];
+    static uint32_t rb_instr[1024];
+    static uint32_t rb_ra[1024];
+    static int rb_idx = 0;
+    static int dead_zone_dumped = 0;
 
     uint32_t instruction;
 
-    /* --- interceptar llamadas al sistema de la BIOS --- */
+    /* --- interceptar llamadas al sistema de la BIOS --- 
     if (cpu->pc == 0x000000A0 || cpu->pc == 0x800000A0)
     {
         hle_a0(cpu, memory, cpu->r[9]);
@@ -200,11 +198,40 @@ bool cpu_step(CPU *cpu, Memory *memory)
         return true;
     }
 
-    /* --- FIN HLE --- */
+     --- FIN HLE --- */
 
     if (!memory_read32(memory, cpu->pc, &instruction))
     {
         return false;
+    }
+
+    static int dumped_3c8 = 0;
+
+    if (cpu->pc == 0x000003C8 && !dumped_3c8)
+    {
+        dumped_3c8 = 1;
+        fprintf(stderr, "\n=== ENTRADA A 0x3C8 ===\n");
+        fprintf(stderr, "Registros: ra=0x%08X sp=0x%08X gp=0x%08X\n",
+                (unsigned)cpu->r[31], (unsigned)cpu->r[29], (unsigned)cpu->r[28]);
+        fprintf(stderr, "  v0=0x%08X v1=0x%08X a0=0x%08X a1=0x%08X\n",
+                (unsigned)cpu->r[2], (unsigned)cpu->r[3],
+                (unsigned)cpu->r[4], (unsigned)cpu->r[5]);
+        fprintf(stderr, "Ultimas 256 instrucciones (mas recientes al final):\n");
+        for (int i = -256; i < 0; i++)
+        {
+            int j = (rb_idx + i + 1024) & 1023;
+            if (rb_pc[j] == 0 && rb_instr[j] == 0) continue;
+            fprintf(stderr, "  [%+04d] PC=0x%08X instr=0x%08X ra=0x%08X\n",
+                    i, (unsigned)rb_pc[j], (unsigned)rb_instr[j],
+                    (unsigned)rb_ra[j]);
+        }
+        fprintf(stderr, "=== FIN ===\n\n");
+    }
+
+    if (cpu->pc == 0x80000080 && !dumped_handler_syscall)
+    {
+        dumped_handler_syscall = 1;
+        fprintf(stderr, "HANDLER EXCEPCIÓN: PC=0x80000080 EPC=0x%08X Cause=0x%08X SR=0x%08X\n", (unsigned)cpu->cp0[14], (unsigned)cpu->cp0[13], (unsigned)cpu->cp0[12]);
     }
 
     if (cpu->pc == 0x80059E0C && !dumped_59e0c)
@@ -415,42 +442,28 @@ bool cpu_step(CPU *cpu, Memory *memory)
     }
 
     /* ---- DEBUG TEMPORAL: detectar entrada a 0xF00 ---- */
-    if (cpu->pc >= 0x00000F00 && cpu->pc < 0x00001000)
+    if ((cpu->pc >= 0x00000F00 && cpu->pc < 0x00001000) || (cpu->pc == 0x000008C8))
     {
         if (!dead_zone_dumped)
         {
             dead_zone_dumped = 1;
-            fprintf(stderr, "=== ENTRADA A ZONA MUERTA (0xF00) ===\n");
-            fprintf(stderr, "Primera PC en zona: 0x%08X instr=0x%08X\n",
-                    (unsigned)cpu->pc, (unsigned)instruction);
+            fprintf(stderr, "\n=== ENTRADA A 0x%08X ===\n", (unsigned)cpu->pc);
             fprintf(stderr, "Registros: ra=0x%08X sp=0x%08X gp=0x%08X\n",
-                    (unsigned)cpu->r[31], (unsigned)cpu->r[29],
-                    (unsigned)cpu->r[28]);
-            fprintf(stderr, "  v0=0x%08X v1=0x%08X a0=0x%08X a1=0x%08X a2=0x%08X a3=0x%08X\n",
+                    (unsigned)cpu->r[31], (unsigned)cpu->r[29], (unsigned)cpu->r[28]);
+            fprintf(stderr, "  v0=0x%08X v1=0x%08X a0=0x%08X a1=0x%08X\n",
                     (unsigned)cpu->r[2], (unsigned)cpu->r[3],
-                    (unsigned)cpu->r[4], (unsigned)cpu->r[5],
-                    (unsigned)cpu->r[6], (unsigned)cpu->r[7]);
-            fprintf(stderr, "  t0=0x%08X t1=0x%08X t2=0x%08X t3=0x%08X\n",
-                    (unsigned)cpu->r[8], (unsigned)cpu->r[9],
-                    (unsigned)cpu->r[10], (unsigned)cpu->r[11]);
-            fprintf(stderr, "  s0=0x%08X s1=0x%08X s2=0x%08X s3=0x%08X\n",
-                    (unsigned)cpu->r[16], (unsigned)cpu->r[17],
-                    (unsigned)cpu->r[18], (unsigned)cpu->r[19]);
-            fprintf(stderr, "Ultimas 32 instrucciones ejecutadas:\n");
-            
-            fprintf(stderr, "Ultimas 128 instrucciones (mas recientes al final):\n");
-            for (int i = -256; i < 0; i++)
-            {
-                int j = (rb_idx + i + 256) & 255;
-                if (rb_pc[j] == 0 && rb_instr[j] == 0)
-                    continue;
-                fprintf(stderr,
-                    "  [%+04d] PC=0x%08X instr=0x%08X ra=0x%08X sp=0x%08X\n",
-                    i, (unsigned)rb_pc[j], (unsigned)rb_instr[j],
-                    (unsigned)rb_ra[j], (unsigned)rb_sp[j]);
-            }
+                    (unsigned)cpu->r[4], (unsigned)cpu->r[5]);
+            fprintf(stderr, "Ultimas 64 instrucciones (mas recientes al final):\n");
 
-            fprintf(stderr, "=== FIN ZONA MUERTA ===\n");
+            for (int i = -64; i < 0; i++)
+            {
+                int j = (rb_idx + i + 128) & 127;
+                if (rb_pc[j] == 0 && rb_instr[j] == 0) continue;
+                fprintf(stderr, "  [%+04d] PC=0x%08X instr=0x%08X ra=0x%08X\n",
+                        i, (unsigned)rb_pc[j], (unsigned)rb_instr[j],
+                        (unsigned)rb_ra[j]);
+            }
+            fprintf(stderr, "=== FIN ===\n\n");
         }
     }
 
@@ -458,8 +471,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
     rb_pc[rb_idx]    = cpu->pc;
     rb_instr[rb_idx] = instruction;
     rb_ra[rb_idx]    = cpu->r[31];
-    rb_sp[rb_idx]    = cpu->r[29];
-    rb_idx = (rb_idx + 1) & 255;
+    rb_idx = (rb_idx + 1) & 1023;
 
     /* --- Debug puntual del bucle del BIOS --- */
     if (cpu->pc >= 0x000005B4 && cpu->pc <= 0x000005B8)
@@ -508,18 +520,21 @@ bool cpu_step(CPU *cpu, Memory *memory)
                 case FUNCT_SRAV: cpu->r[rd] = (uint32_t)((int32_t)cpu->r[rt] >> (cpu->r[rs] & 0x1F)); break;
                 
                 case FUNCT_JR:
-                    cpu->branch_target  = cpu->r[rs];
+                    cpu->branch_target  = cpu->r[rs] & ~3u;
                     cpu->branch_pending = true;
                     break;
 
                 case FUNCT_JALR:
-                    cpu->r[rd]          = cpu->pc + 4;   /* pc ya apunta al delay slot */
-                    cpu->branch_target  = cpu->r[rs];
+                    cpu->r[rd]          = (cpu->pc + 4) & ~3u;
+                    cpu->branch_target  = cpu->r[rs] & ~3u;
                     cpu->branch_pending = true;
                     break;
 
                 case FUNCT_SYSCALL:
-                    /* lanzar excepción Syscall */
+                    cpu->cp0[14] = current_pc;                         /* EPC */
+                    cpu->cp0[13] = (cpu->cp0[13] & ~0x7C) | 0x20;      /* Cause: Syscall (bit 5) */
+                    cpu->cp0[12] = (cpu->cp0[12] & ~0x3Fu) | 0x2;      /* EXL=1, IEc=0 */
+                    cpu->pc = (cpu->cp0[12] & 0x00400000) ? 0xBFC00180u : 0x80000080u;
                     break;
 
                 case FUNCT_BREAK:
@@ -534,11 +549,21 @@ bool cpu_step(CPU *cpu, Memory *memory)
                 case FUNCT_OR:   cpu->r[rd] = cpu->r[rs] | cpu->r[rt]; break;
                 case FUNCT_XOR:  cpu->r[rd] = cpu->r[rs] ^ cpu->r[rt]; break;
                 case FUNCT_NOR:  cpu->r[rd] = ~(cpu->r[rs] | cpu->r[rt]); break;
+
                 case FUNCT_SLT:
                     cpu->r[rd] = ((int32_t)cpu->r[rs] < (int32_t)cpu->r[rt]) ? 1u : 0u;
                     break;
+
                 case FUNCT_SLTU:
                     cpu->r[rd] = (cpu->r[rs] < cpu->r[rt]) ? 1u : 0u;
+                    break;
+
+                case FUNCT_MOVZ:
+                    if (cpu->r[rt] == 0) cpu->r[rd] = cpu->r[rs];
+                    break;
+
+                case FUNCT_MOVN:
+                    if (cpu->r[rt] != 0) cpu->r[rd] = cpu->r[rs];
                     break;
 
                 case FUNCT_MFHI: cpu->r[rd] = cpu->hi; break;
@@ -579,9 +604,8 @@ bool cpu_step(CPU *cpu, Memory *memory)
                 break;
 
                 default:
-                    fprintf(stderr, "UNKNOWN funct=0x%02X instr=0x%08X PC=0x%08X\n",
-                            (unsigned)funct, (unsigned)instruction, (unsigned)current_pc);
-                    return false;
+                    fprintf(stderr, "UNKNOWN funct=0x%02X instr=0x%08X PC=0x%08X\n", (unsigned)funct, (unsigned)instruction, (unsigned)current_pc);
+                    break;
             }
             break;
 
@@ -604,27 +628,27 @@ bool cpu_step(CPU *cpu, Memory *memory)
                 if (link) cpu->r[31] = cpu->pc + 4;
                 if (take)
                 {
-                    cpu->branch_target  = cpu->pc + (uint32_t)(simm * 4);
+                    cpu->branch_target  = (cpu->pc + (uint32_t)(simm * 4)) & ~3u;
                     cpu->branch_pending = true;
                 }
             }
             break;
 
         case OPCODE_J:
-            cpu->branch_target  = (cpu->pc & 0xF0000000u) | ((instruction & 0x03FFFFFFu) << 2);
+            cpu->branch_target  = ((cpu->pc & 0xF0000000u) | ((instruction & 0x03FFFFFFu) << 2)) & ~3u;
             cpu->branch_pending = true;
             break;
 
         case OPCODE_JAL:
-            cpu->r[31]          = cpu->pc + 4;
-            cpu->branch_target  = (cpu->pc & 0xF0000000u) | ((instruction & 0x03FFFFFFu) << 2);
+            cpu->r[31]          = (cpu->pc + 4) & ~3u;
+            cpu->branch_target  = ((cpu->pc & 0xF0000000u) | ((instruction & 0x03FFFFFFu) << 2)) & ~3u;
             cpu->branch_pending = true;
             break;
 
         case OPCODE_BEQ:
             if (cpu->r[rs] == cpu->r[rt])
             {
-                cpu->branch_target  = cpu->pc + (uint32_t)(simm * 4);
+                cpu->branch_target  = (cpu->pc + (uint32_t)(simm * 4)) & ~3u;
                 cpu->branch_pending = true;
             }
             break;
@@ -632,7 +656,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
         case OPCODE_BNE:
             if (cpu->r[rs] != cpu->r[rt])
             {
-                cpu->branch_target  = cpu->pc + (uint32_t)(simm * 4);
+                cpu->branch_target  = (cpu->pc + (uint32_t)(simm * 4)) & ~3u;
                 cpu->branch_pending = true;
             }
             /* Depuracion especifica del bucle del BIOS */
@@ -650,7 +674,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
         case OPCODE_BLEZ:
             if ((int32_t)cpu->r[rs] <= 0)
             {
-                cpu->branch_target  = cpu->pc + (uint32_t)(simm * 4);
+                cpu->branch_target  = (cpu->pc + (uint32_t)(simm * 4)) & ~3u;
                 cpu->branch_pending = true;
             }
             break;
@@ -658,7 +682,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
         case OPCODE_BGTZ:
             if ((int32_t)cpu->r[rs] > 0)
             {
-                cpu->branch_target  = cpu->pc + (uint32_t)(simm * 4);
+                cpu->branch_target  = (cpu->pc + (uint32_t)(simm * 4)) & ~3u;
                 cpu->branch_pending = true;
             }
             break;
@@ -894,7 +918,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
 
     cpu->r[0] = 0;
 
-        /* === DEBUG TEMPORAL: quién salta a 0xF00 === */
+        /* === DEBUG TEMPORAL: quien salta a 0xF00 === */
     if (cpu->branch_pending &&
         cpu->branch_target >= 0x00000F00 &&
         cpu->branch_target < 0x00001000)
@@ -927,7 +951,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
             cpu->pc = delayed_target;
         }
     }
-    /* si no era delay slot, cpu->pc ya quedó en current_pc+4 */
+    /* si no era delay slot, cpu->pc ya quedó en current_pc + 4 */
 
     uint32_t i_stat = 0, i_mask = 0;
     memory_read32(memory, I_STAT_ADDRESS, &i_stat);
@@ -946,6 +970,8 @@ bool cpu_step(CPU *cpu, Memory *memory)
         uint32_t vector = (sr & 0x00400000) ? 0xBFC00180u : 0x80000080u;
         cpu->pc = vector;
     }
+
+    cpu->pc &= ~3u;
 
     return true;
 }
