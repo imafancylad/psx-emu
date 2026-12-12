@@ -650,7 +650,10 @@ static void gp0_write(Memory *memory, uint32_t value)
 
             if (opcode == 0x02)
             {
-                uint16_t color = memory->gp0_buf[0] & 0xFFFF;
+                uint32_t rgb = memory->gp0_buf[0] & 0xFFFFFFu;
+                uint16_t color = (uint16_t)(((rgb       ) & 0xFF) >> 3)
+                               | (uint16_t)((((rgb >>  8) & 0xFF) >> 3) << 5)
+                               | (uint16_t)((((rgb >> 16) & 0xFF) >> 3) << 10);
                 uint32_t xy = memory->gp0_buf[1];
                 uint32_t wh = memory->gp0_buf[2];
                 uint32_t x = xy & 0xFFFF;
@@ -668,7 +671,10 @@ static void gp0_write(Memory *memory, uint32_t value)
             }
             else if (opcode >= 0x60 && opcode <= 0x67)
             {
-                uint16_t color = memory->gp0_buf[0] & 0xFFFF;
+                uint32_t rgb = memory->gp0_buf[0] & 0xFFFFFFu;
+                uint16_t color = (uint16_t)(((rgb       ) & 0xFF) >> 3)
+                               | (uint16_t)((((rgb >>  8) & 0xFF) >> 3) << 5)
+                               | (uint16_t)((((rgb >> 16) & 0xFF) >> 3) << 10);
                 uint32_t xy = memory->gp0_buf[1];
                 uint32_t wh = memory->gp0_buf[2];
                 int32_t x = xy & 0xFFFF;

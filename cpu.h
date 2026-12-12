@@ -18,6 +18,10 @@ typedef struct {
 
     bool branch_pending;
     uint32_t branch_target;
+
+    /* Load-delay slot: la carga se difiere un ciclo. 0xFF = ninguno. */
+    uint8_t  load_pending_reg;
+    uint32_t load_pending_val;
 } CPU;
 
 void cpu_init(CPU *cpu);
