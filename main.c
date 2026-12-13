@@ -49,6 +49,8 @@ int main(int argc, char *argv[])
     memory_init(&memory);
     cpu_init(&cpu);
     bios_hle_init();
+    cpu.cp0[12] = 0x00000401;   /* Estado post-BIOS: IEc=1, IM=1 */
+    memory.i_mask = 0xFFFF;   /* Estado post-BIOS: todas las IRQs habilitadas */
 
     if (argc > 2) {
         fprintf(stderr, "Usage: %s [psx-exe]\n", argv[0]);
@@ -71,6 +73,9 @@ int main(int argc, char *argv[])
     uint32_t prev2_pc = 0xFFFFFFFFu;
     uint32_t ping_pong_count = 0;
 
+    uint32_t vblank_cycle_counter = 0;
+    const uint32_t VBLANK_PERIOD = 564480;  /* 33.8688 MHz / 59.94 Hz */
+
     while (steps < MAX_STEPS) {
         if (!cpu_step(&cpu, &memory)) {
             fprintf(stderr, "[main] CPU detenida en PC=0x%08X (step %u)\n",
@@ -78,7 +83,26 @@ int main(int argc, char *argv[])
             gpu_dump_ppm(&memory, "framebuffer.ppm");
             return 1;
         }
+
         steps++;
+
+        vblank_cycle_counter++;
+        if (vblank_cycle_counter >= VBLANK_PERIOD) {
+            vblank_cycle_counter = 0;
+            memory.i_stat |= 0x1;   /* bit 0 = VBlank pending */
+        }
+
+        /* DEBUG: ver estado cuando estamos en el bucle de DrawSync */
+        static uint32_t drawsync_ticks = 0;
+        if (cpu.pc >= 0x80010A00 && cpu.pc <= 0x80010A18) {
+            if ((drawsync_ticks++ % 500000) == 0) {
+                fprintf(stderr,
+                    "[DRAWSYNC] pc=0x%08X vbl=%u i_stat=0x%08X i_mask=0x%08X SR=0x%08X\n",
+                    (unsigned)cpu.pc, (unsigned)vblank_cycle_counter,
+                    (unsigned)memory.i_stat, (unsigned)memory.i_mask,
+                    (unsigned)cpu.cp0[12]);
+            }
+        }
 
         /* Si PC actual == prev2_pc, estamos alternando entre dos PCs
          * (típico de `j loop; nop` con delay slot). */

@@ -107,6 +107,12 @@ bool cpu_step(CPU *cpu, Memory *memory)
         return false;
     }
 
+    /* Vector de excepción HLE */
+    if (cpu->pc == 0x80000080u || cpu->pc == 0xBFC00180u || cpu->pc == HLE_IRQ_RETURN_STUB)
+    {
+        if (bios_hle_exception(cpu, memory)) return true;
+    }
+
     if (cpu->pc & 3u) {
         fprintf(stderr, "PC DESALINEADO: 0x%08X\n", (unsigned)cpu->pc);
         return false;
@@ -166,6 +172,7 @@ bool cpu_step(CPU *cpu, Memory *memory)
             break;
 
         case FUNCT_SYSCALL:
+            cpu->last_syscall_code = (instruction >> 6) & 0xFFFFFu;
             cpu->cp0[14] = current_pc;
             cpu->cp0[13] = (cpu->cp0[13] & ~0x7Cu) | 0x20;
             cpu->cp0[12] = (cpu->cp0[12] & ~0x3Fu) | 0x2;
@@ -514,7 +521,12 @@ bool cpu_step(CPU *cpu, Memory *memory)
     uint32_t sr = cpu->cp0[12];
     bool iec = (sr & 0x1) != 0;
     bool im  = (sr & 0x400) != 0;
-    if (pending && iec && im) {
+
+    if (pending && iec && im)
+    {
+        fprintf(stderr, "[IRQ] i_stat=0x%08X i_mask=0x%08X sr=0x%08X pc=0x%08X\n",
+            (unsigned)i_stat, (unsigned)i_mask, (unsigned)sr,
+            (unsigned)current_pc);
         cpu->cp0[14] = current_pc;
         cpu->cp0[13] = (cpu->cp0[13] & ~0x7Cu) | 0x400;
         cpu->cp0[12] = (sr & ~0x3Fu) | 0x2;

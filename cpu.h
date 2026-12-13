@@ -22,6 +22,8 @@ typedef struct {
     /* Load-delay slot: la carga se difiere un ciclo. 0xFF = ninguno. */
     uint8_t  load_pending_reg;
     uint32_t load_pending_val;
+
+    uint32_t last_syscall_code;     /* bits 6-25 de la instrucción syscall */
 } CPU;
 
 void cpu_init(CPU *cpu);

@@ -199,6 +199,11 @@ bool memory_write8(Memory *memory, uint32_t address, uint8_t value)
     uint32_t offset;
     uint32_t physical_address = normalize_address(address);
 
+    if (physical_address >= 0x80000080u && physical_address < 0x800000A0u) {
+        fprintf(stderr, "[MEM] WRITE8  0x%08X = 0x%02X\n",
+        (unsigned)physical_address, (unsigned)value);
+    }
+
     // CDROM
     switch (physical_address)
     {
@@ -754,6 +759,11 @@ bool memory_write32(Memory *memory, uint32_t address, uint32_t value)
     address &= ~3u;
 
     uint32_t physical_address = normalize_address(address);
+
+    if (physical_address >= 0x80000080u && physical_address < 0x800000A0u) {
+        fprintf(stderr, "[MEM] WRITE32 0x%08X = 0x%08X (PC=?) \n",
+        (unsigned)physical_address, (unsigned)value);
+    }
 
     switch (physical_address)
     {

@@ -1,0 +1,7 @@
+[EXC] code=8 cause=0x00000020 epc=0x80011F38 i_stat=0x00000000 i_mask=0x0000FFFF
+[EXC] code=8 cause=0x00000020 epc=0x80011F48 i_stat=0x00000000 i_mask=0x00000000
+[EXC] code=8 cause=0x00000020 epc=0x80011F38 i_stat=0x00000000 i_mask=0x00000000
+[EXC] code=8 cause=0x00000020 epc=0x80011F48 i_stat=0x00000000 i_mask=0x00000009
+psxgpu: setup done, default mode is NTSC
+psxgpu: DrawSync() timeout
+[gpu] VRAM -> framebuffer.ppm (320x240 @ 0,0)
